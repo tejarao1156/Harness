@@ -10,8 +10,8 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="meta/muse-ember-1.1:free",
-    messages=[{"role": "user", "content": "Hello!"}],
+    model=os.environ["model"],
+    messages=[{"role": "user", "content": "what is your intetelligence ranking?!"}],
 )
 
 print(response.choices[0].message.content)
