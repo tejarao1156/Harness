@@ -7,7 +7,7 @@ load_dotenv()
 MODEL = os.environ.get("model", "gpt-4o-mini")
 
 client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
+    base_url=os.environ.get("OPENROUTER_API_BASE_URL"),
     api_key=os.environ["OPENROUTER_API_KEY"],
 )
 
