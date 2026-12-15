@@ -1,15 +1,30 @@
 import os 
 from dotenv import load_dotenv
+from mistralai import extra
 from openai import OpenAI
 
 load_dotenv()
 
 MODEL = os.environ.get("model", "gpt-4o-mini")
 
+#system prmpt is first integration to the llm
+
+SYSTEM_PROMPT = """
+
+You are a coding assistant running in a terminal, helping a developer with software engineering tasks.
+
+Be concise. Prefer short, direct answers over long ones. When the user asks for code, return the code with minimal explanation unless they ask for more.
+
+When returning code, use fenced code blocks and specify the language.
+
+"""
+
 client = OpenAI(
     base_url=os.environ.get("OPENROUTER_API_BASE_URL"),
     api_key=os.environ["OPENROUTER_API_KEY"],
 )
+
+EXTRA_BODY = {"thinking":{"type":"disabled"}}
 
 def run():
 
@@ -19,7 +34,10 @@ def run():
     #the conversation history. This is the entire memeory for the agent
     #every turn we append the to it and send whole thing to model
 
-    messages = []
+    messages = [
+        {"role":"system",
+         "content":SYSTEM_PROMPT}
+    ]
     print("welcome to the agent conversation loop. Type 'quit' to exit.")
 
     while True:
@@ -42,7 +60,8 @@ def run():
 
         response = client.chat.completions.create(
             model=MODEL,
-            messages=messages,
+            messages=messages
+            #,extra_body=EXTRA_BODY
         )
 
         #get the model's response
