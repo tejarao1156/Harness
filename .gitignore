@@ -1,3 +1,6 @@
 env/
-
+.vsocode/
 .env
+
+.DS_Store
+workspace/
