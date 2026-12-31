@@ -10,6 +10,8 @@ from harness.tools import registry
 from harness.memory import load_agents_md
 
 from harness.config import MODEL, STEP_BUDGET
+from harness.sandbox import Sandbox
+from harness.tools.bash import set_sandbox
 
 #MODEL = os.environ.get("model", "gpt-4o-mini")
 
@@ -41,99 +43,112 @@ client = OpenAI(
 EXTRA_BODY = {"thinking":{"type":"disabled"}}
 
 def run():
+    """Run the agent's conversation loop until the user quits."""
 
-    """
-    Run the agents conversation loop until user quits
-    """
-    #the conversation history. This is the entire memeory for the agent
-    #every turn we append the to it and send whole thing to model
+    # Step 1: start the sandbox and wire it into the bash tool.            
+    # This creates the Docker container, bind-mounts the workspace, and
+    # cleans up any orphan containers from prior crashed sessions.
+    sandbox = Sandbox()
+    sandbox.start()
+    set_sandbox(sandbox)
 
-    agents_md = load_agents_md()
+    try:
+        # Load AGENTS.md and assemble the initial message list.       
+        # The first system message is the harness's prompt; the second is the
+        # project's accumulated memory.
+        agents_md = load_agents_md()
 
-    messages = [
-        {"role":"system","content":SYSTEM_PROMPT},
-         {"role":"system","content":agents_md}
-    ]
-    print("welcome to the agent conversation loop. Type 'quit' to exit.")
+        # The conversation history. This is the entire memory of the agent.
+        # Every turn, we append to it and send the whole thing to the model.
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": agents_md}
+        ]
 
-    while True:
-
-        #get user input
-        user_input = input("You: ").strip()
-
-        #leave the loop if user types 'quit'
-        if user_input.lower() in ("quit", "exit"):
-            print("Exiting the conversation loop. Goodbye!")
-            break
-
-        #if user input is empty, prompt them to enter a message
-        if user_input == "":
-            print("Please enter a message or type 'quit' to exit.")
-            continue
-
-        messages.append({"role":"user",
-                         "content":user_input})
-
-        # Full ReAct dispatch loop — replaces the single-round dispatch   
-        step_count = 0
+        print("Agent ready. Type 'quit' or 'exit' to leave.\n")
 
         while True:
 
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-                tools=registry.get_schemas(),
-            )
-            message = response.choices[0].message
+            # 1. Get input from the user
+            user_input = input("you > ").strip()
 
-            if not message.tool_calls:
+            # 2. Allow the user to leave cleanly
+            if user_input in {"quit", "exit"}:
+                print("Goodbye.")
                 break
 
-            if step_count >= STEP_BUDGET:
-                messages.append({"role": "system", "content": BUDGET_HIT_MESSAGE})
+            # Skip empty lines without making a model call
+            if not user_input:
+                continue
+
+            # 3. Append the user's message to the history
+            messages.append({"role": "user", "content": user_input})
+
+            # Full ReAct dispatch loop — replaces the single-round dispatch   
+            step_count = 0
+            while True:
                 response = client.chat.completions.create(
                     model=MODEL,
                     messages=messages,
                     tools=registry.get_schemas(),
-                    tool_choice="none",
                 )
                 message = response.choices[0].message
-                break
 
-            messages.append(message)
+                if not message.tool_calls:
+                    break
 
-            for call in message.tool_calls:
-                arguments = json.loads(call.function.arguments)
-                result = registry.dispatch(call.function.name, arguments)
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": result,
-                })
+                if step_count >= STEP_BUDGET:
+                    messages.append({"role": "system", "content": BUDGET_HIT_MESSAGE})
+                    response = client.chat.completions.create(
+                        model=MODEL,
+                        messages=messages,
+                        tools=registry.get_schemas(),
+                        tool_choice="none",
+                    )
+                    message = response.choices[0].message
+                    break
 
-            step_count += 1
+                messages.append(message)
 
-        # After the loop: `message.content` should have real text. If it
-        # doesn't, something unexpected happened (rare API edge case or a
-        # bug in the loop termination logic). Raise loudly rather than
-        # silently substituting a placeholder — silent fallbacks hide real
-        # problems and were exactly the 3.3 None-content workaround we're
-        # now removing.
-        if not message.content:
-            raise RuntimeError(
-                "Loop terminated but message.content is empty. "
-                "This shouldn't happen — check the API response and the "
-                "termination logic."
-            )
-        
-        assistant_text = message.content
-        messages.append({"role": "assistant", "content": assistant_text})
+                for call in message.tool_calls:
+                    arguments = json.loads(call.function.arguments)
+                    result = registry.dispatch(call.function.name, arguments)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": result,
+                    })
 
-        print(f"\nagent > {assistant_text}\n")                             
-        
+                step_count += 1
+
+            # After the loop: `message.content` should have real text. If it
+            # doesn't, something unexpected happened (rare API edge case or a
+            # bug in the loop termination logic). Raise loudly rather than
+            # silently substituting a placeholder — silent fallbacks hide real
+            # problems and were exactly the 3.3 None-content workaround we're
+            # now removing.
+            if not message.content:
+                raise RuntimeError(
+                    "Loop terminated but message.content is empty. "
+                    "This shouldn't happen — check the API response and the "
+                    "termination logic."
+                )
+            
+            assistant_text = message.content
+            messages.append({"role": "assistant", "content": assistant_text})
+
+            print(f"\nagent > {assistant_text}\n")
+    finally:
+        # Step 2: tear down the sandbox no matter how run() exits.
+        # This runs on normal exit, on exception, on user Ctrl-C — but
+        # NOT on hard crashes (SIGKILL, power loss). The orphan cleanup
+        # in Sandbox.start() handles those on the next session start.
+        print("Stopping sandbox...")
+        sandbox.stop()
+        print("Sandbox stopped.")
+
 
 if __name__ == "__main__":
     run()
-
 
 
